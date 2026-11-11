@@ -1,0 +1,24 @@
+
+
+Current ISSUE:- query returning not enough information
+
+    1. Added log checks to see if the index is actually storing the chunks (index.ntotal) -> yes , it is
+    2. Log checks show indexing and processing  is fine, issue is retriever based...
+        eg: query 'what are two papers proposing' only retreiving chunks of one paper. Need to find initial candidate set, 
+            and if that contains chunks from other paper
+
+    3. Did langsmith tracing of all retrieval stages, turns out the reranker is the bottleneck and is leaving out key info
+       needed for the query    
+
+        Stage	  Paper1	Paper2	Interpretation
+        BM25     	 12	      13	Balanced
+        FAISS	     13	      12	Balanced
+        Ensemble	 23	      24	Balanced
+        Reranker      0	       5	Failure point
+
+        Secondarily, lot of reference noise in the retrived docs [citation contamination]
+            Reference sections are being indexed.
+            Citation-heavy chunks are entering retrieval.
+            They compete with substantive introduction, methodology, and abstract chunks.
+    
+    LINK: https://chatgpt.com/c/6af47bd3-9ddc-83e8-8a70-388dbc2e7ca5

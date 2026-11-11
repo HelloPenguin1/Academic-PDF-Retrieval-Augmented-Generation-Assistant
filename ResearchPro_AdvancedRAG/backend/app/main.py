@@ -8,6 +8,15 @@ Request flow
 Run from the `ResearchPro_AdvancedRAG` directory:
     uvicorn backend.app.main:app --reload
 """
+import logging
+
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+)
+
+logger = logging.getLogger(__name__)
 
 import os
 import shutil
@@ -101,12 +110,38 @@ def upload_file(
         raise HTTPException(status_code=400, detail="Only PDF files are supported")
 
     try:
+        logger.info('Starting ingestion: %s', source_name)
+        
         docs = parse_upload(file, source_name)
+        
+        logger.info(
+         source_name, len(docs)
+        )
+        
+        if docs:
+            logger.info(
+                "Sample extracted chunk: %s",
+                docs[0].page_content[:300]
+            )
         index.add(source_name, docs)
+
+        logger.info(
+        "Index updated | Sources: %s | Total chunks: %d",
+        index.sources(),
+        len(index.all_docs())
+        )
+
+        logger.info("Refreshing RAG pipeline")
+        
         refresh_pipeline()
+        
+        logger.info("RAG pipeline refreshed successfully")
+    
     except ValueError as e:  # e.g. PDF produced no chunks
+        logger.exception("Ingestion validation failed")
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
+        logger.exception("Ingestion failed")
         raise HTTPException(status_code=500, detail=f"Error processing file: {e!s}")
 
     return {

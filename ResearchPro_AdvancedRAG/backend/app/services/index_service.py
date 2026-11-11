@@ -5,6 +5,10 @@ from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.retrievers import BaseRetriever
+import logging
+
+logger = logging.getLogger(__name__)
+
 
 
 class DocumentIndex:
@@ -21,21 +25,56 @@ class DocumentIndex:
         self._faiss: FAISS | None = None
         self._bm25: BM25Retriever | None = None
 
+    #logger added version
     def add(self, source: str, docs: list[Document]) -> None:
-        """Add a paper. Re-adding an existing source replaces it."""
+        logger.info("Adding %d chunks for %s", len(docs), source)
+
         if not docs:
             raise ValueError(f"No chunks to index for '{source}'")
 
         self.remove(source)
+
         ids = self._chunk_ids(source, len(docs))
 
         if self._faiss is None:
-            self._faiss = FAISS.from_documents(docs, self._embeddings, ids=ids)
+            logger.info("Initializing FAISS index")
+            self._faiss = FAISS.from_documents(
+                docs, self._embeddings, ids=ids
+            )
         else:
+            logger.info("Adding documents to existing FAISS index")
             self._faiss.add_documents(docs, ids=ids)
 
-        self._docs_by_source[source] = docs  # store in document registry
+        logger.info(
+            "FAISS indexing complete | Vector count: %d",
+            self._faiss.index.ntotal  # total vectors stored in vectordb
+        )
+
+        self._docs_by_source[source] = docs
+
+        logger.info("Rebuilding BM25 index")
         self._rebuild_bm25()
+
+        logger.info(
+            "BM25 indexing complete | Documents: %d",
+            len(self.all_docs())
+    )
+    
+    # def add(self, source: str, docs: list[Document]) -> None:
+    #     """Add a paper. Re-adding an existing source replaces it."""
+    #     if not docs:
+    #         raise ValueError(f"No chunks to index for '{source}'")
+
+    #     self.remove(source)
+    #     ids = self._chunk_ids(source, len(docs))
+
+    #     if self._faiss is None:
+    #         self._faiss = FAISS.from_documents(docs, self._embeddings, ids=ids)
+    #     else:
+    #         self._faiss.add_documents(docs, ids=ids)
+
+    #     self._docs_by_source[source] = docs  # store in document registry
+    #     self._rebuild_bm25()
 
     def remove(self, source: str) -> bool:
         """Remove a paper. Returns False if it wasn't loaded."""
