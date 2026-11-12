@@ -21,4 +21,9 @@ Current ISSUE:- query returning not enough information
             Citation-heavy chunks are entering retrieval.
             They compete with substantive introduction, methodology, and abstract chunks.
     
-    LINK: https://chatgpt.com/c/6af47bd3-9ddc-83e8-8a70-388dbc2e7ca5
+    LINK TO DEBUG: https://chatgpt.com/c/6af47bd3-9ddc-83e8-8a70-388dbc2e7ca5
+    
+    4. Made a custom LogCrossEncoder class where it displays rank score of the docs after rerranker
+        -> the first Paper1 doc appears at 9,10 ranks. Hence increassing top_n would be beneficial
+    5. Increased top_n from 5 to 10, helped
+    
