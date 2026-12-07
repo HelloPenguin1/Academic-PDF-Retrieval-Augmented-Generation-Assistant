@@ -1,21 +1,20 @@
-# from unstructured.partition.pdf import partition_pdf
-# from unstructured.chunking.title import chunk_by_title
+import os
+import traceback
 
 from docling.chunking import HybridChunker
 from docling.document_converter import DocumentConverter
 from langchain.schema import Document
 
-from config.config import chunking_tokenizer, llm_summarize
+from config.config import chunking_tokenizer
 
 
-class MultimodalProcessor:
-    def __init__(self):
-        self.llm = llm_summarize
-
-    def load_and_process(self, filepath: str) -> list[Document]:
+class DocumentProcessor:
+    def load_and_process(
+        self, filepath: str, source_name: str | None = None
+    ) -> list[Document]:
         try:
             print("Using Docling for PDF Extraction ...")
-
+            source = source_name or os.path.basename(filepath)
             # convert pdf to docling document
             docling_result = DocumentConverter().convert(filepath)
             docling_doc = docling_result.document
@@ -32,6 +31,7 @@ class MultimodalProcessor:
                 doc = Document(
                     page_content=chunk.text,
                     metadata={
+                        "source": source,
                         "headings": chunk.meta.headings,
                         "doc_items": [item.label for item in chunk.meta.doc_items],
                     },
@@ -39,8 +39,7 @@ class MultimodalProcessor:
                 processed_langchain_docs.append(doc)
 
             return processed_langchain_docs
-        except Exception as e:
-            import traceback
 
+        except Exception as e:
             print(traceback.format_exc())
             raise e

@@ -1,9 +1,13 @@
 from langchain.chains import create_history_aware_retriever, create_retrieval_chain
 from langchain.chains.combine_documents import create_stuff_documents_chain
 from langchain.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.prompts import PromptTemplate
 from langchain_core.runnables.history import RunnableWithMessageHistory
 
 from config.config import llm_reformulate
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 class RAG_Pipeline:
@@ -67,6 +71,8 @@ class RAG_Pipeline:
         4. **Targeted Table Extraction:** If the user asks for a specific data point from a table, provide ONLY that data point.
         5. **Match Complexity:** If the question is simple (e.g., "What is the value of X?"), give a 1-2 sentence answer. Only provide long, detailed explanations if the user asks "How" or "Why".
 
+        REMINDER: Cite using the [Source: filename] label shown above each context chunk.
+        
         Context:
         {context}
         """
@@ -85,20 +91,52 @@ class RAG_Pipeline:
     def set_compression_retriever(self, compression_retriever):
         self.compression_retriever = compression_retriever
 
+    # def create_rag_chain(self, retriever):
+    #     history_aware_retriever = create_history_aware_retriever(
+    #         llm_reformulate, retriever, self.reformulation_prompt
+    #     )
+
+    #     question_answer_chain = create_stuff_documents_chain(
+    #         self.llm,
+    #         self.answer_prompt,
+    #         document_prompt=PromptTemplate.from_template(
+    #             "[Source : {source}] \n {page_content}"
+    #         ),
+    #     )
+
+    #     rag_pipeline = create_retrieval_chain(
+    #         history_aware_retriever, question_answer_chain
+    #     )
+
+    #     return rag_pipeline
+    
     def create_rag_chain(self, retriever):
+        logger.info("Creating history-aware retriever")
+
         history_aware_retriever = create_history_aware_retriever(
             llm_reformulate, retriever, self.reformulation_prompt
         )
 
+        logger.info("Creating document QA chain")
+
         question_answer_chain = create_stuff_documents_chain(
-            self.llm, self.answer_prompt
+            self.llm,
+            self.answer_prompt,
+            document_prompt=PromptTemplate.from_template(
+                "[Source : {source}] \n {page_content}"
+            ),
         )
+
+        logger.info("Creating retrieval chain")
 
         rag_pipeline = create_retrieval_chain(
             history_aware_retriever, question_answer_chain
         )
 
+        logger.info("RAG chain created successfully")
+
         return rag_pipeline
+
 
     def create_conversational_chain(self, rag_chain, get_session_history_func):
         self.conversational_rag = RunnableWithMessageHistory(
@@ -111,17 +149,54 @@ class RAG_Pipeline:
 
         return self.conversational_rag
 
+    # def query(self, question: str, session_id: str) -> str:
+    #     if not self.conversational_rag:
+    #         return "Error: Conversational chain not initialized"
+
+    #     try:
+    #         # Run conversational RAG chain (retrieval happens internally)
+    #         response = self.conversational_rag.invoke(
+    #             {"input": question}, config={"configurable": {"session_id": session_id}}
+    #         )
+
+    #         return response.get("answer", "No response generated")
+
+    #     except Exception as e:
+    #         return f"Error processing query: {e!s}"
+
     def query(self, question: str, session_id: str) -> str:
         if not self.conversational_rag:
             return "Error: Conversational chain not initialized"
 
         try:
-            # Run conversational RAG chain (retrieval happens internally)
+            logger.info("Incoming query: %s", question)
+            logger.info("Session ID: %s", session_id)
+
             response = self.conversational_rag.invoke(
-                {"input": question}, config={"configurable": {"session_id": session_id}}
+                {"input": question},
+                config={"configurable": {"session_id": session_id}}
             )
+
+            retrieved_docs = response.get("context", [])
+
+            logger.info(
+                "Retrieval completed | Retrieved chunks: %d",
+                len(retrieved_docs)
+            )
+
+            for i, doc in enumerate(retrieved_docs):
+                logger.info(
+                    "Retrieved chunk %d | Source: %s | Content: %s",
+                    i + 1,
+                    doc.metadata.get("source"),
+                    doc.page_content[:300]
+                )
+
+            logger.info("Answer generation completed")
+            logger.info("Generated answer: %s", response.get("answer"))
 
             return response.get("answer", "No response generated")
 
-        except Exception as e:
-            return f"Error processing query: {e!s}"
+        except Exception:
+            logger.exception("Query processing failed")
+            return "Error processing query"

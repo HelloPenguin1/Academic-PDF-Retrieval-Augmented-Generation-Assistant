@@ -19,14 +19,16 @@ sys.path.insert(0, str(project_root))
 import json
 from datetime import datetime
 
-from backend.app.services.document_service import DocumentProcessor
+from app.services.retriever_service import Retriever
+
 from backend.app.services.rag_service import RAG_Pipeline
-from backend.app.services.reranker import ReRanker_Model
 from backend.utils.session_manager import SessionManager
-from config.config import hf_reranker_encoder, llm
+from config.config import llm
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+RETRIEVER_KEY = 4
 
 
 test_data = {
@@ -72,9 +74,8 @@ def initialize_rag_pipeline(pdf_paths: list):
     logger.info("INITIALIZING RAG PIPELINE")
 
     # Instantiate components
-    document_processor = DocumentProcessor()
+    document_processor = Retriever()
     rag_pipeline = RAG_Pipeline(llm)
-    reranker = ReRanker_Model(hf_reranker_encoder)
     session_manager = SessionManager()
 
     # Load and process all requested PDF documents
@@ -86,7 +87,7 @@ def initialize_rag_pipeline(pdf_paths: list):
         logger.info("Loading PDF: %s", pdf_path)
         if not os.path.exists(pdf_path):
             raise FileNotFoundError(f"PDF file not found: {pdf_path}")
-        page_docs = document_processor.load_and_process_pdf(pdf_path)
+        page_docs = document_processor.load_processed_pdf(pdf_path)
         docs.extend(page_docs)
         logger.info(
             "Processed %s chunks from %s", len(page_docs), os.path.basename(pdf_path)
@@ -96,14 +97,9 @@ def initialize_rag_pipeline(pdf_paths: list):
 
     # Create retriever
     logger.info("Creating hybrid retriever...")
-    hybrid_retriever = document_processor.create_retriever(docs)
-    logger.info("Hybrid retriever created")
-
-    # Create compression retriever with reranker
-    logger.info("Creating compression retriever with reranker...")
-    compression_retriever = reranker.create_compression_retriever(hybrid_retriever)
-    rag_pipeline.set_compression_retriever(compression_retriever)
-    logger.info("Compression retriever created")
+    retriever = document_processor.create_retriever(docs, key=RETRIEVER_KEY)
+    rag_pipeline.set_compression_retriever(retriever)
+    logger.info("Vector + BM25 + reranking retriever created")
 
     # Update vectorstore
     if document_processor.vectorstore:
@@ -114,7 +110,7 @@ def initialize_rag_pipeline(pdf_paths: list):
 
     # Create RAG chain
     logger.info("Creating conversational RAG chain...")
-    rag_chain = rag_pipeline.create_rag_chain(compression_retriever)
+    rag_chain = rag_pipeline.create_rag_chain(retriever)
     conversational_chain = rag_pipeline.create_conversational_chain(
         rag_chain, session_manager.get_session_history
     )
