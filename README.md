@@ -1,196 +1,150 @@
-# 🔬 ResearchPro — Advanced Academic RAG System
+# ResearchPro — Academic PDF RAG
 
-A conversational research assistant for academic PDF documents. Upload a research paper and query it with natural language — the system retrieves and synthesises relevant information using a multi-stage retrieval pipeline backed by hybrid search, cross-encoder reranking, and a conversational LLM.
+ResearchPro is a local, conversational retrieval-augmented generation (RAG) application for a library of academic PDFs. Upload one or more papers, then ask questions across the loaded collection through a Streamlit interface backed by a FastAPI service.
 
----
+The service keeps documents, indexes, and conversation history in memory. It is designed for a local, single-process workflow rather than persistent or multi-user deployment.
 
-## 🏗️ Architecture Overview
+## What it does
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                       FRONTEND (Streamlit)                      │
-│          streamlit_app.py  ─  REST client to FastAPI            │
-└────────────────────────────┬────────────────────────────────────┘
-                             │ HTTP (localhost:8000)
-┌────────────────────────────▼────────────────────────────────────┐
-│                      BACKEND (FastAPI)                          │
-│                        main.py                                  │
-│                                                                 │
-│   POST /upload_file    POST /query    DELETE /delete            │
-└──────────┬─────────────────┬───────────────────────────────────┘
-           │                 │
-    ┌──────▼──────┐   ┌──────▼──────────────────────────────────┐
-    │  INGESTION  │   │         QUERY PIPELINE                   │
-    │  PIPELINE   │   │                                          │
-    │             │   │  1. Query Reformulation (Llama-3.3-70B)  │
-    │ Docling PDF │   │  2. Hybrid Retrieval (BM25 + FAISS)      │
-    │ Extraction  │   │  3. Cross-Encoder Reranking              │
-    │     ↓       │   │  4. Answer Generation (GPT-o3-120B)      │
-    │ Markdown    │   │  5. Conversational Memory                │
-    │ Splitting   │   │                                          │
-    │     ↓       │   └─────────────────────────────────────────┘
-    │ FAISS Index │
-    │ BM25 Index  │
-    └─────────────┘
-```
+- Accepts PDF uploads and extracts their content with Docling.
+- Chunks documents with Docling's `HybridChunker`, retaining the source file, headings, and document-item metadata.
+- Maintains a shared in-memory library of PDFs; uploading the same filename replaces its prior version.
+- Retrieves with dense FAISS similarity search and BM25 keyword search, combined with weighted hybrid retrieval.
+- Reranks retrieved chunks using a local cross-encoder before generating a response.
+- Reformulates follow-up questions using per-session chat history.
+- Provides source-labelled context to the answer model so responses can cite loaded filenames.
 
----
+## Architecture
 
-## 🔄 Request Lifecycle
-
-### 1. Document Ingestion (`POST /upload_file`)
-
-```
-PDF Upload
-    │
-    ▼
-Docling DocumentConverter
-    │  Extracts text, tables, and structure-aware content
-    │  Outputs a structured DoclingDocument
-    ▼
-export_to_markdown()
-    │  Converts the DoclingDocument to Markdown text
-    │  Tables are preserved as native Markdown pipe tables (| col | col |)
-    │  — not flattened to prose — keeping row/cell structure retrievable
-    ▼
-MarkdownHeaderTextSplitter
-    │  Splits on H1 / H2 / H3 headers
-    │  Each chunk preserves its header metadata
-    ▼
-Dual Indexing (in-memory, no persistence)
-    ├── FAISS Vector Store  ← HuggingFace Embeddings (bge-small-en-v1.5)
-    │      k=25 nearest neighbours on similarity search
-    └── BM25Retriever       ← rank-bm25, k=25
+```text
+Streamlit UI (frontend/streamlit_app.py)
+              |
+              | HTTP, default http://127.0.0.1:8000
+              v
+FastAPI (backend/app/main.py)
+  |-- PDF ingestion
+  |     Docling DocumentConverter -> HybridChunker -> DocumentIndex
+  |
+  |-- In-memory document index
+  |     FAISS dense index + BM25 lexical index
+  |
+  `-- Question answering
+        history-aware query reformulation
+        -> hybrid retrieval (BM25 0.4 + FAISS 0.6)
+        -> cross-encoder reranking (top 10)
+        -> Groq-hosted answer model
 ```
 
-### 2. Query Pipeline (`POST /query`)
+## Tech stack and configured models
 
-```
-User Question  +  Chat History
-        │
-        ▼
-┌──────────────────────────────────┐
-│  Query Reformulation             │
-│  Model: Llama-3.3-70B (Groq)     │
-│  Expands pronouns, co-refs,      │
-│  preserves entity names          │
-└──────────────┬───────────────────┘
-               │ Standalone query
-               ▼
-┌──────────────────────────────────┐
-│  Hybrid Retrieval                │
-│  EnsembleRetriever               │
-│    BM25     40%  (keyword)       │
-│    FAISS    60%  (semantic)      │
-│  Returns top-25 candidates       │
-└──────────────┬───────────────────┘
-               │ 25 candidate chunks
-               ▼
-┌──────────────────────────────────┐
-│  Cross-Encoder Reranking         │
-│  Model: ms-marco-MiniLM-L-6-v2   │
-│  (HuggingFace, runs locally)     │
-│  Re-scores all 25 pairs          │
-│  Returns top_n=5 final chunks    │
-└──────────────┬───────────────────┘
-               │ 5 high-quality context chunks
-               ▼
-┌──────────────────────────────────┐
-│  Answer Generation               │
-│  Model: openai/gpt-oss-120B      │
-│         (served via Groq API)    │
-│  Strict grounding prompt:        │
-│  - No hallucination rules        │
-│  - Mandatory inline citations    │
-│  - Multi-document attribution    │
-└──────────────┬───────────────────┘
-               │
-               ▼
-┌──────────────────────────────────┐
-│  Conversational Memory           │
-│  RunnableWithMessageHistory      │
-│  In-memory ChatMessageHistory    │
-│  Scoped by session_id (UUID)     │
-└──────────────────────────────────┘
+| Purpose | Implementation |
+|---|---|
+| API | FastAPI |
+| UI | Streamlit |
+| PDF parsing and chunking | Docling `DocumentConverter` and `HybridChunker` |
+| Dense retrieval | FAISS with `BAAI/bge-small-en-v1.5` embeddings |
+| Lexical retrieval | BM25 (`rank-bm25`) |
+| Reranking | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
+| Query reformulation | `openai/gpt-oss-20b` through Groq |
+| Answer generation | `openai/gpt-oss-120b` through Groq |
+
+The Hugging Face tokenizer used for chunking is `sentence-transformers/all-MiniLM-L6-v2`. Model downloads may occur the first time the application runs.
+
+## Project layout
+
+```text
+ResearchPro/
+├── README.md
+├── tests/                              # Sample PDFs and exploratory notebook
+└── ResearchPro_AdvancedRAG/
+    ├── requirements.txt
+    ├── config/config.py                # LLMs, embeddings, tokenizer, reranker config
+    ├── frontend/streamlit_app.py       # Browser UI
+    └── backend/
+        ├── app/main.py                 # FastAPI endpoints and application wiring
+        ├── app/services/
+        │   ├── processor_service.py    # Docling extraction and HybridChunker
+        │   ├── index_service.py        # In-memory FAISS/BM25 document library
+        │   ├── retriever_service.py    # Hybrid retriever construction
+        │   ├── reranker.py             # Cross-encoder compression retriever
+        │   └── rag_service.py          # Conversational RAG chain and prompts
+        └── utils/session_manager.py    # In-memory LangChain chat histories
 ```
 
----
+## Setup
 
-## 📁 Project Structure
+Prerequisites: Python 3.10+ and a Groq API key with access to the configured models.
 
-```
-ResearchPro_AdvancedRAG/
-├── config/
-│   └── config.py               # All model instantiation (LLMs, embeddings, reranker)
-│
-├── backend/
-│   ├── app/
-│   │   ├── main.py             # FastAPI app — 3 endpoints: /upload_file, /query, /delete
-│   │   ├── services/
-│   │   │   ├── vision_service.py     # PDF ingestion: Docling + Markdown splitting
-│   │   │   ├── document_service.py   # Index creation: FAISS + BM25 + EnsembleRetriever
-│   │   │   ├── reranker.py           # Cross-encoder reranking via ContextualCompressionRetriever
-│   │   │   └── rag_service.py        # Full RAG chain: reformulation → retrieval → generation
-│   │   └── evaluation/               # RAGAS evaluation scripts and results
-│   └── utils/
-│       └── session_manager.py        # In-memory chat history store (session_id → ChatMessageHistory)
-│
-├── frontend/
-│   └── streamlit_app.py        # Streamlit UI — PDF upload + conversational chat interface
-│
-└── requirements.txt
+```powershell
+git clone <repository-url>
+cd ResearchPro
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r .\ResearchPro_AdvancedRAG\requirements.txt
 ```
 
-> **Note on naming:** `vision_service.py` handles PDF text extraction via Docling — there is **no active vision/image model** in the current pipeline. The vision LLM (`llama-4-scout`) is commented out. Similarly, `MultimodalProcessor` is a plain PDF-to-Markdown processor, not a multimodal model.
+Create a `.env` file inside `ResearchPro_AdvancedRAG`:
 
----
+```dotenv
+GROQ_API_KEY=your_groq_api_key
+```
 
-## 🧠 Models & Components
+`config/config.py` loads environment variables when the backend starts, so launch commands below from `ResearchPro_AdvancedRAG`.
 
-| Role | Model / Library | Provider |
+## Run the application
+
+Open two terminals, activate the same virtual environment in each, and run the backend first:
+
+```powershell
+cd ResearchPro_AdvancedRAG
+uvicorn backend.app.main:app --reload
+```
+
+Then start the UI:
+
+```powershell
+cd ResearchPro_AdvancedRAG
+streamlit run frontend/streamlit_app.py
+```
+
+The API is available at `http://127.0.0.1:8000`; Streamlit prints its local URL when it starts. Upload PDFs from the sidebar, select **Process Document**, and ask questions in the chat.
+
+## API
+
+| Method | Endpoint | Description |
 |---|---|---|
-| **Answer Generation** | `openai/gpt-oss-120b` | Groq API |
-| **Query Reformulation** | `llama-3.3-70b-versatile` | Groq API |
-| **Embeddings** | `BAAI/bge-small-en-v1.5` | HuggingFace (local) |
-| **Cross-Encoder Reranker** | `cross-encoder/ms-marco-MiniLM-L-6-v2` | HuggingFace (local) |
-| **PDF Parsing** | Docling `DocumentConverter` | Local |
-| **Keyword Search** | BM25 (`rank-bm25`) | Local |
-| **Vector Store** | FAISS (`faiss-cpu`) | In-memory |
-| **Text Splitting** | `MarkdownHeaderTextSplitter` | LangChain |
-| **Orchestration** | LangChain v0.3 | — |
+| `GET` | `/` | Service metadata and endpoint summary |
+| `POST` | `/upload_file` | Add a PDF with multipart field `file`; same-name uploads replace the existing document |
+| `GET` | `/documents` | Return loaded source filenames and their chunk counts |
+| `DELETE` | `/documents/{source_name}` | Remove one loaded PDF |
+| `POST` | `/query` | Ask a question with JSON fields `query` and optional `session_id` |
+| `DELETE` | `/delete` | Remove every document and clear all chat histories |
 
----
+Example query:
 
-## ⚙️ Retrieval Configuration
-
-| Parameter | Value | Rationale |
-|---|---|---|
-| `k` (FAISS + BM25 candidates) | 25 each | Wide net before reranking |
-| BM25 weight | 0.40 | Strong for exact model/dataset names |
-| FAISS weight | 0.60 | Dominant for semantic similarity |
-| `top_n` (reranker) | 5 | Final context sent to LLM |
-| Reformulation LLM temp | 0.1 | Near-deterministic, preserves entities |
-| Answer LLM temp | 0 | Fully deterministic, no hallucination |
-
----
-
-## 💬 Conversation & Session Management
-
-- Each Streamlit session generates a UUID (`session_id`) on page load.
-- The `SessionManager` maintains a Python dict mapping `session_id → ChatMessageHistory`.
-- State is **in-memory only** — sessions and the vector store are lost on server restart.
-- The `DELETE /delete` endpoint clears both the FAISS/BM25 indexes and all session histories.
-
----
-
-## 📊 Evaluation
-
-RAGAS evaluation results are stored under `backend/app/evaluation/`:
-
+```powershell
+Invoke-RestMethod -Method Post http://127.0.0.1:8000/query `
+  -ContentType 'application/json' `
+  -Body '{"query":"What methodology does the paper use?","session_id":"demo"}'
 ```
-evaluation/
-├── single_doc_eval/     # Evaluation configs for single-document queries
-├── single_doc_results/  # Metric outputs (Faithfulness, Recall, Relevancy)
-├── multi_doc_eval/      # Evaluation configs for cross-document queries
-└── mutli_doc_results/   # Multi-doc metric outputs
-```
+
+## Retrieval behavior
+
+The active retriever configuration is `vector_bm25_rerank`:
+
+1. FAISS and BM25 each retrieve up to 25 candidates.
+2. `EnsembleRetriever` merges lexical and dense results with weights 0.4 and 0.6, respectively.
+3. The cross-encoder reranks the resulting candidates and supplies the top 10 chunks to the RAG chain.
+4. The answer prompt instructs the model to stay grounded in those chunks and label factual claims with the source filename.
+
+## Important limitations
+
+- All uploaded documents, vector indexes, and chat histories live only in process memory. Restarting the API removes them.
+- The loaded library is shared by all Streamlit sessions connected to the running backend.
+- The UI currently processes one upload at a time, but the API supports a multi-document collection.
+- The **New Chat** UI control clears only messages shown in the browser; it does not create a new backend session ID or clear the stored conversation history. Use a fresh browser session or restart/reset the API when isolation is needed.
+- The configured answer and reformulation models require a valid Groq API key and network access. Parsing, embeddings, BM25, FAISS, and reranking run locally after required model assets are available.
+
+## Evaluation material
+
+`ResearchPro_AdvancedRAG/backend/app/evaluation/` contains exploratory evaluation scripts, sample papers, and recorded RAG result files. These assets are not wired into the application startup or a repeatable automated test command.
